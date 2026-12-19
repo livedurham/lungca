@@ -1,4 +1,4 @@
-const PREFIX="lung-navigator-v4:"+self.registration.scope+":", CACHE=PREFIX+"07cef70520302de4", SHELL=["icon-192.png","icon-512.png","index.html","manifest.webmanifest","mark.svg"];
+const PREFIX="lung-navigator-v4:"+self.registration.scope+":", CACHE=PREFIX+"4c88c8f5039f0e59", SHELL=["guidelines/SKH-LUNGCA-2026.04-DRAFT.pdf","icon-192.png","icon-512.png","index.html","manifest.webmanifest","mark.svg"];
 // The packager supplies a content-specific CACHE and the relative SHELL paths.
 const base = self.registration.scope
 const key = path=>new URL(path,base).href
