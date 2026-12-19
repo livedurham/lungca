@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { calendarDate, validateGuidelines } from './guidelines.ts'
@@ -51,14 +53,68 @@ async function render(source, expectedId) {
   }
 }
 
+function archiveDraft(entry, bytes) {
+  const ordered = [...catalog, entry].sort((left, right) => left.id.localeCompare(right.id))
+  validateGuidelines(ordered)
+  writeFileSync(archiveDirectory + '/' + entry.id + '.pdf', bytes, { flag: 'wx' })
+  rewritePublishedArchive(docs, ordered, worker)
+  console.log('New draft archived:', entry.id)
+}
+
+function acceptPreparedDraft(id, existing, preview) {
+  const pdf = new URL('./prepared/' + id + '.pdf', import.meta.url)
+  const record = new URL('./prepared/' + id + '.build.json', import.meta.url)
+  if (existing && !preview && !existsSync(pdf) && !existsSync(record)) {
+    console.log('Original PDF already archived:', id)
+    return
+  }
+  assert.ok(existsSync(pdf) && existsSync(record),
+    '請先用 SKH-LUNGCA-LAYOUT-01 母版組版，登錄同版號的 PDF 和 build.json。')
+  const entry = JSON.parse(readFileSync(record, 'utf8'))
+  assert.equal(entry.templateId, 'SKH-LUNGCA-LAYOUT-01')
+  assert.equal(entry.versionId, id)
+  assert.ok(calendarDate(entry.checkedOn), 'Invalid source check date')
+  assert.match(entry.baseSha256, /^[a-f0-9]{64}$/)
+  assert.ok(Number.isInteger(entry.pages) && entry.pages >= 37, '36 core pages and revision record required')
+  assert.ok(Array.isArray(entry.changedPages) && entry.changedPages.every(
+    page => Number.isInteger(page) && page >= 3 && page <= 36) &&
+    new Set(entry.changedPages).size === entry.changedPages.length, 'Invalid revised page numbers')
+  const bytes = readFileSync(pdf)
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+  assert.equal(entry.sha256, sha256(bytes), 'The PDF differs from the recorded build')
+  if (existing) assert.equal(existing.sha256, entry.sha256, 'Use a new revision ID')
+  const info = flags => execFileSync('pdfinfo', [...flags, fileURLToPath(pdf)], {
+    encoding: 'utf8', env: {...process.env, LC_ALL: 'C'}
+  })
+  const meta = info(['-custom'])
+  assert.match(meta, /^SKHLayoutID:\s*SKH-LUNGCA-LAYOUT-01\s*$/m)
+  assert.doesNotMatch(meta, /^SKHState:\s*format-proof\s*$/m)
+  assert.equal(meta.match(/^Title:\s*(.+)$/m)?.[1].split(' | ')[0], id)
+  const geometry = info(['-f', '1', '-l', String(entry.pages)])
+  assert.equal(Number(geometry.match(/^Pages:\s*(\d+)$/m)?.[1]), entry.pages)
+  const dimensions = [...geometry.matchAll(/^Page\s+\d+ size:\s+([\d.]+) x ([\d.]+) pts/mg)]
+  assert.ok(dimensions.length === entry.pages && dimensions.every(([, w, h]) =>
+    Math.abs(Number(w) - 792) < .25 && Math.abs(Number(h) - 612) < .25), 'Every page must be landscape Letter')
+  if (preview || existing) {
+    console.log(preview ? 'Fixed-layout PDF check passed:' : 'Original PDF already archived:', id)
+    return
+  }
+  archiveDraft({ id, checkedOn: entry.checkedOn, sha256: entry.sha256, approval: null,
+    templateId: entry.templateId, baseSha256: entry.baseSha256, changedPages: entry.changedPages }, bytes)
+}
+
 async function generate(id, preview) {
   assert.match(id, /^SKH-LUNGCA-\d{4}\.0[1-4](?:-R\d{2})?-DRAFT$/, 'Enter a draft version ID')
+  const preserved = catalog.find(entry => entry.id === id)
+  if (id !== 'SKH-LUNGCA-2026.04-DRAFT') {
+    acceptPreparedDraft(id, preserved, preview)
+    return
+  }
   const source = new URL('./source/' + id + '.html', import.meta.url)
   if (!existsSync(source)) {
     throw Error('尚未登錄此版本經查核的編輯底稿：publication/source/' + id + '.html')
   }
   const sourceDigest = sha256(readFileSync(source))
-  const preserved = catalog.find(entry => entry.id === id)
   if (preserved) {
     assert.equal(preserved.sourceSha256, sourceDigest, 'The source changed. Assign a new revision ID.')
     if (!preview) {
@@ -73,12 +129,7 @@ async function generate(id, preview) {
     return
   }
 
-  const entry = { id, checkedOn, sha256: sha256(bytes), approval: null, sourceSha256: sourceDigest }
-  const ordered = [...catalog, entry].sort((left, right) => left.id.localeCompare(right.id))
-  validateGuidelines(ordered)
-  writeFileSync(archiveDirectory + '/' + id + '.pdf', bytes, { flag: 'wx' })
-  rewritePublishedArchive(docs, ordered, worker)
-  console.log('New draft archived:', id)
+  archiveDraft({id, checkedOn, sha256: sha256(bytes), approval: null, sourceSha256: sourceDigest}, bytes)
 }
 
 switch (process.argv[2]) {

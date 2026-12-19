@@ -8,7 +8,7 @@ on:
         required: false
         type: string
       preview:
-        description: '只測試 PDF 排版'
+        description: '只檢查 PDF，保留目前網站'
         default: false
         type: boolean
   push:
@@ -41,7 +41,7 @@ jobs:
         run: |
           npm ci --prefix publication --ignore-scripts --no-audit --no-fund
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk poppler-utils
       - name: Generate or preview the draft
         if: github.event_name == 'workflow_dispatch'
         env:
