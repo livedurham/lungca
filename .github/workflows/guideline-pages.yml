@@ -1,0 +1,87 @@
+name: 生成指引 PDF 並更新網站
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '審閱稿版本編號。留空使用台北當前季度。'
+        required: false
+        type: string
+      preview:
+        description: '只測試 PDF 排版'
+        default: false
+        type: boolean
+  push:
+    branches: [main]
+    paths: ['docs/**']
+
+concurrency:
+  group: lungca-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Install PDF rendering dependencies
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          npm ci --prefix publication --ignore-scripts --no-audit --no-fund
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: Generate or preview the draft
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          LUNG_GUIDELINE_VERSION: ${{ inputs.version }}
+          LUNG_PREVIEW: ${{ inputs.preview }}
+        run: |
+          if [[ "$LUNG_PREVIEW" == "true" ]]; then
+            node publication/archive.mjs preview
+          else
+            node publication/archive.mjs generate
+          fi
+      - name: Validate the archive and prepare Pages
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preview }}
+        run: node publication/archive.mjs update-site
+      - name: Preserve the PDFs and version catalog in Git
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preview }}
+        run: |
+          git add docs/index.html docs/sw.js docs/guidelines
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Archive guideline PDFs and rebuild Pages"
+            git push origin HEAD:main
+          fi
+      - name: Upload the site
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.preview }}
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs
+
+  publish:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.preview) }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
